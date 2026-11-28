@@ -210,6 +210,25 @@ check(
   r.decision.texto
 );
 
+console.log("\n== 3b) Pregunta de producto con un pedido viejo en el historial ==");
+
+// El bug real: la clienta tiene un pedido ENTREGADO (resuelto desde el
+// historial/cache) y pregunta por un PRODUCTO. El bot no debe mandarle el
+// estado del pedido viejo. Sin seguimiento en curso, se calla.
+r = correr({
+  text: "hola, tiene disponible esta chaqueta?",
+  resolved: {
+    shipment: envio({ status: "Delivered", deliveredAt: "2026-10-07" }),
+    orderId: "MON4722",
+    reason: "pedido",
+  },
+});
+check(
+  "una pregunta de producto NO dispara el estado del pedido (se busca en el catalogo)",
+  r.decision.accion === "producto",
+  r.decision.accion + " / " + r.decision.motivo
+);
+
 console.log("\n== 4) No repetir el mismo estado ==");
 
 const hiloConEstado = [

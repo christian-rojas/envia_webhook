@@ -1899,6 +1899,45 @@ async function handleInstagramFlow(message, sender) {
 
   console.log(`[instagram] decision: ${decision.accion} (${decision.motivo})`);
 
+  // El cliente pregunta por un producto (no por su pedido). Se busca en el
+  // catalogo y responde la IA con esa info. Si no hay coincidencia o la IA
+  // decide no contestar, el bot se calla: NUNCA se manda un estado de pedido.
+  if (decision.accion === "producto") {
+    if (envioBloqueado()) {
+      console.log("[instagram] no se responde (producto): limite de Meta agotado");
+      return;
+    }
+    const productos = await buildProductContext(text);
+    if (!productos) {
+      console.log("[instagram] producto: sin coincidencias en el catalogo -> silencio");
+      return;
+    }
+    let contexto = productos;
+    if (conv.history) {
+      contexto += "\n\n" + conv.history;
+      if (conv.greeted) {
+        contexto +=
+          "\n\n(Ya saludamos antes en esta conversacion. NO vuelvas a saludar.)";
+      }
+    }
+    const { ok, reply, error } = await ai.generateReply({ userText: text, context: contexto });
+    console.log(`[instagram] IA producto ok=${ok}${error ? " error=" + error : ""}`);
+    if (!ok || ai.isNoResponder(reply)) {
+      console.log("[instagram] producto: sin respuesta (" + (error || "NO_RESPONDER") + ")");
+      return;
+    }
+    const sent = await sender(message.customerId, reply);
+    if (sent && sent.ok === false) {
+      console.error("[instagram] error enviando (producto):", sent.error);
+      if (/request limit reached|#4\b/i.test(String(sent.error || ""))) {
+        envioBloqueadoHasta = Date.now() + ENVIO_BLOQUEADO_MIN * 60 * 1000;
+      }
+      return;
+    }
+    console.log(`[instagram] respuesta de producto enviada: ${reply}`);
+    return;
+  }
+
   if (decision.accion === "silencio") {
     console.log("[instagram] sin respuesta: " + decision.motivo);
     return;

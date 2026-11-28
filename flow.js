@@ -704,6 +704,25 @@ function decidir({
 
   const orderId = resolved.orderId || null;
 
+  // 3b) Hay un pedido resuelto, PERO del historial/cache (no porque el cliente
+  //    lo este preguntando ahora). Si el mensaje no es sobre el pedido y no
+  //    hay un seguimiento ya en curso (nunca le dimos el estado de ESTE
+  //    pedido), el cliente esta preguntando otra cosa -p.ej. un producto-:
+  //    el flujo determinista NO sabe buscar productos, asi que se calla.
+  //    Mandar el estado aqui es el bug de "Estado de tu pedido ...: entregado"
+  //    como respuesta a "tiene disponible esta chaqueta?".
+  const seguimientoActivo = Boolean(estados[orderId]);
+  if (orderId && !sobrePedido(text) && !seguimientoActivo) {
+    // No se manda el estado del pedido viejo. Se intenta responder como
+    // pregunta de producto (el handler busca en el catalogo); si no hay
+    // coincidencia, se calla. NUNCA se manda un estado equivocado.
+    return {
+      accion: "producto",
+      texto: null,
+      motivo: "no pregunta por su pedido: se busca en el catalogo o se calla",
+    };
+  }
+
   // 3) No hay pedido: se pide el numero (una sola vez), pero solo si el
   //    cliente esta preguntando por un pedido. Si pregunta otra cosa
   //    (un producto, un saludo, un comentario) y es el PRIMER contacto, se
