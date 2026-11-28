@@ -1,30 +1,33 @@
 /**
- * Packs "cortaviento + poleron" como BUNDLES REALES de Shopify (con
- * componentes), para que el stock se descuente solo al vender.
+ * Packs de Cyber Monday 2026 como BUNDLES REALES de Shopify, con el mismo
+ * modelo que creo el merchant a mano en la app Shopify Bundles:
+ *
+ *   - 2 opciones: "<Titulo del componente> (Talla)" y "<Titulo del componente> (Tamano)"
+ *   - una variante por combinacion de tallas (36 en total)
+ *   - cada variante del bundle es la union de 2 variantes componente, con
+ *     stock que se descuenta solo (productVariantRelationshipBulkUpdate)
+ *   - precio fijo por variante (priceInput)
  *
  *   node scripts/admin-bundles.js            -> dry-run
  *   node scripts/admin-bundles.js --aplicar   -> crea, configura y publica
- *
- * API: productBundleCreate (bundles nativos de Shopify, API 2026-01). Docs:
- * https://shopify.dev/docs/apps/build/product-merchandising/bundles/add-product-fixed-bundle
- *
- * consolidatedOptions consolida la talla del poleron y la del cortaviento en
- * UNA sola opcion "Talla" del pack (las dos prendas van en la misma talla,
- * que es lo que dice la descripcion del pack).
- *
- * OJO: el nombre de la opcion varia entre productos ("Talla", "Tamano"), asi
- * que se lee de cada componente en vez de hardcodear.
+ *   node scripts/admin-bundles.js --borrar-planos  -> borra los packs sueltos
  */
 require("dotenv").config();
 
 const APLICAR = process.argv.includes("--aplicar");
+const BORRAR_PLANOS = process.argv.includes("--borrar-planos");
 const ONLINE = "gid://shopify/Publication/78057111775";
-const TALLAS = ["XS", "S", "M", "L", "XL", "XXL"];
 
 const PACKS = [
   { poleron: "poleron-nostalgic", cortaviento: "cortaviento-women-crop-pinkadelic", titulo: "Nostalgic + Crop Pinkadelic", precio: "65500" },
   { poleron: "poleron-black-colors", cortaviento: "cortaviento-vintage-1", titulo: "Black Colors + Vintage", precio: "69000" },
 ];
+
+const DESCRIPCION = (nombrePol, nombreCor, precio, bruto) =>
+  "<p>El <strong>" + nombrePol + "</strong> mas el <strong>" + nombreCor + "</strong>, en un solo pack.</p>" +
+  "<p><strong>Precio del pack: $" + precio + ".</strong> Las dos prendas por separado cuestan $" + bruto + ": te ahorras <strong>$" + (parseInt(bruto) - parseInt(precio)) + "</strong>.</p>" +
+  "<p>Elige la talla de cada prenda por separado: el poleron y el cortaviento son independientes, asi que podes combinarlas como quieras.</p>" +
+  "<p>Unisex. Envio a todo Chile. Si te queda la duda con la talla, mira la <a href=\"/pages/guia-de-tallas\">guia de tallas</a> o escribenos al <a href=\"https://wa.me/56929773980\">+56 9 2977 3980</a>.</p>";
 
 (async () => {
   const shop = process.env.SHOPIFY_SHOP;
@@ -65,116 +68,190 @@ const PACKS = [
     return null;
   }
 
-  const Q_PRODUCTOS = "{ products(first: 130) { nodes { id title handle productType options { id name values } variants(first: 40) { nodes { id title price selectedOptions { name value } } } featuredMedia { preview { image { url } } } } } }";
+  const Q = "{ products(first: 130) { nodes { id title handle productType options { id name values } variants(first: 60) { nodes { id title price selectedOptions { name value } } } featuredMedia { preview { image { url } } } } } }";
   const leer = async () => {
-    const r = await gql(Q_PRODUCTOS);
+    const r = await gql(Q);
     if (!r || !r.data || !r.data.products) return null;
-    return new Map(r.data.products.nodes.map((p) => [p.handle, p]));
+    return r.data.products.nodes;
   };
 
-  let por = await leer();
-  if (!por) { console.log("  ERROR: no se pudieron leer los productos"); return; }
+  let productos = await leer();
+  if (!productos) { console.log("  ERROR: no se pudieron leer los productos"); return; }
 
   for (const pack of PACKS) {
     const titulo = "Pack Cyber Monday 2026: " + pack.titulo;
-    const pol = por.get(pack.poleron);
-    const cor = por.get(pack.cortaviento);
+    const pol = productos.find((p) => p.handle === pack.poleron);
+    const cor = productos.find((p) => p.handle === pack.cortaviento);
     if (!pol || !cor) { console.log("  faltan componentes de " + pack.titulo); continue; }
 
-    const opDe = (prod) => {
-      const o = (prod.options || []).find((x) => /talla|tama.no|size/i.test(x.name));
-      return o ? { id: o.id, name: o.name } : null;
-    };
+    const opDe = (prod) => (prod.options || []).find((o) => /talla|tama|size/i.test(o.name));
     const oPol = opDe(pol);
     const oCor = opDe(cor);
-    const vPol = pol.variants.nodes.map((v) => v.selectedOptions.map((o) => o.value).join("/"));
-    const vCor = cor.variants.nodes.map((v) => v.selectedOptions.map((o) => o.value).join("/"));
-    const comunes = TALLAS.filter((t) => vPol.includes(t) && vCor.includes(t));
+    if (!oPol || !oCor) { console.log("  (opcion de talla no encontrada en " + pack.titulo + ")"); continue; }
+    const nPol = pol.title + " (" + oPol.name + ")";
+    const nCor = cor.title + " (" + oCor.name + ")";
 
-    // ya existe un pack con ese titulo?
-    const existente = [...por.values()].find((p) => p.title === titulo);
-    if (existente) {
-      console.log("\n  " + pack.titulo + ": ya existe (" + existente.handle + "), se configura");
-    } else {
-      console.log("\n  " + pack.titulo + ": se crea");
-      if (!APLICAR) { console.log("    (dry-run) " + comunes.join(" ") + " | $" + pack.precio); continue; }
-      if (!oPol || !oCor) { console.log("    (falta el id de la opcion de talla)"); continue; }
-      const input = {
-        title: titulo,
-        components: [
-          { quantity: 1, productId: pol.id, optionSelections: [{ componentOptionId: oPol.id, name: oPol.name, values: comunes }] },
-          { quantity: 1, productId: cor.id, optionSelections: [{ componentOptionId: oCor.id, name: oCor.name, values: comunes }] },
-        ],
-        consolidatedOptions: [
-          {
-            optionName: "Talla",
-            optionSelections: comunes.map((t) => ({
-              optionValue: t,
-              components: [{ componentOptionValue: t }, { componentOptionValue: t }],
-            })),
-          },
-        ],
-      };
-      const rb = await gql(
-        "mutation($i: ProductBundleCreateInput!) { productBundleCreate(input: $i) { productBundleOperation { id status } userErrors { message field } } }",
-        { i: input }
-      );
-      if (!rb || !rb.data || !rb.data.productBundleCreate) { console.log("    ERROR creando el bundle"); continue; }
-      const ue = rb.data.productBundleCreate.userErrors;
-      if (ue && ue.length) { console.log("    ERROR bundle: " + JSON.stringify(ue).slice(0, 260)); continue; }
-      console.log("    bundle creado (op " + rb.data.productBundleCreate.productBundleOperation.id + ")");
-      // esperar a que la operacion se materialice
-      por = await leer();
-      let packAhora = [...por.values()].find((p) => p.title === titulo);
-      for (let i = 0; i < 12 && !packAhora; i++) {
-        await new Promise((x) => setTimeout(x, 5000));
-        por = await leer();
-        packAhora = [...por.values()].find((p) => p.title === titulo);
+    const idDe = (prod, op, valor) => {
+      const v = prod.variants.nodes.find((x) => x.selectedOptions.some((s) => s.name === op.name && s.value === valor));
+      return v ? v.id : null;
+    };
+    const combinaciones = [];
+    for (const vp of oPol.values) {
+      for (const vc of oCor.values) {
+        const idPol = idDe(pol, oPol, vp);
+        const idCor = idDe(cor, oCor, vc);
+        if (idPol && idCor) combinaciones.push({ vp: vp, vc: vc, idPol: idPol, idCor: idCor });
       }
-      if (!packAhora) { console.log("    (el bundle todavia no aparece; se dejara para la proxima corrida)"); continue; }
     }
-  }
+    console.log("\n  " + pack.titulo + " | " + combinaciones.length + " combinaciones | $" + pack.precio);
+    console.log("    " + nPol + "  x  " + nCor);
+    if (!APLICAR) continue;
 
-  if (!APLICAR) {
-    console.log("\n  (dry-run: no se escribio nada. Usa --aplicar)");
-    return;
-  }
-
-  // configurar precio, imagen y publicacion
-  por = await leer();
-  for (const pack of PACKS) {
-    const titulo = "Pack Cyber Monday 2026: " + pack.titulo;
-    const p = [...por.values()].find((x) => x.title === titulo);
-    if (!p) { console.log("  " + pack.titulo + ": no aparece, se deja pendiente"); continue; }
-    if (p.variants.nodes.length) {
-      const lits = p.variants.nodes.map((v) => '{id: "' + v.id + '", price: "' + pack.precio + '"}').join(", ");
-      const ru = await gql(
-        "mutation($id: ID!) { productVariantsBulkUpdate(productId: $id, variants: [" + lits + "], allowPartialUpdates: true) { productVariants { id title price } userErrors { message field } } }",
-        { id: p.id }
+    // 1) producto: reusar si ya tiene las 2 opciones, si no crear
+    let bundleId = null;
+    let delProducto = productos.find((p) => p.title === titulo);
+    if (delProducto && (delProducto.options || []).length === 2) {
+      bundleId = delProducto.id;
+      console.log("    se reusa " + delProducto.handle);
+    } else {
+      if (delProducto) {
+        await gql('mutation($id: ID!) { productDelete(input: {id: $id}) { deletedProductId userErrors { message } } }', { id: delProducto.id });
+        console.log("    pack anterior borrado");
+      }
+      const r1 = await gql(
+        "mutation($p: ProductCreateInput!) { productCreate(product: $p) { product { id handle } userErrors { message field } } }",
+        {
+          p: {
+            title: titulo,
+            handle: "pack-cyber-monday-2026-" + pack.poleron.replace(/^poleron-/, "") + "-" + pack.cortaviento.replace(/^cortaviento-/, ""),
+            productType: "Pack",
+            status: "ACTIVE",
+            descriptionHtml: DESCRIPCION(pol.title, cor.title, pack.precio, String(parseInt(pol.variants.nodes[0].price) + parseInt(cor.variants.nodes[0].price))),
+            tags: ["cortaviento", "cyber-monday-2026", "polerones"],
+            productOptions: [
+              { name: nPol, values: oPol.values.map((v) => ({ name: v })) },
+              { name: nCor, values: oCor.values.map((v) => ({ name: v })) },
+            ],
+            seo: {
+              title: "Pack Cortaviento + Polerón | Cyber Monday 2026 | MONDANO",
+              description: "Pack de cortaviento impermeable + polerón con 10% de descuento. Elige la talla de cada prenda. Unisex, XS a XXL. Envío a todo Chile.",
+            },
+          },
+        }
       );
-      console.log("  " + pack.titulo.slice(0, 32) + " precio: " + (ru && ru.data ? (ru.data.productVariantsBulkUpdate.productVariants || []).map((v) => v.title + " $" + v.price).join(" ") : "?"));
+      if (!r1 || !r1.data || !r1.data.productCreate) { console.log("    ERROR creando el producto"); continue; }
+      bundleId = r1.data.productCreate.product.id;
+      console.log("    producto creado " + bundleId);
     }
-    const origen = por.get(pack.cortaviento);
-    const img = origen && origen.featuredMedia ? origen.featuredMedia.preview.image.url : null;
-    if (img && !p.featuredMedia) {
+
+    // 2) variantes que falten
+    productos = await leer();
+    delProducto = productos.find((p) => p.id === bundleId);
+    const existentes = delProducto ? delProducto.variants.nodes : [];
+    const tiene = (vp, vc) =>
+      existentes.some((v) => {
+        const sel = v.selectedOptions || [];
+        return sel.some((x) => x.name === nPol && x.value === vp) && sel.some((x) => x.name === nCor && x.value === vc);
+      });
+    const faltan = combinaciones.filter((c) => !tiene(c.vp, c.vc));
+    if (faltan.length) {
+      const r2 = await gql(
+        "mutation($id: ID!, $v: [ProductVariantsBulkInput!]!) { productVariantsBulkCreate(productId: $id, variants: $v) { productVariants { id title price } userErrors { field message } } }",
+        {
+          id: bundleId,
+          v: faltan.map((c) => ({
+            optionValues: [
+              { optionName: nPol, name: c.vp },
+              { optionName: nCor, name: c.vc },
+            ],
+            price: pack.precio,
+            taxable: true,
+          })),
+        }
+      );
+      const uv = r2 && r2.data ? r2.data.productVariantsBulkCreate.userErrors : [];
+      console.log("    variantes creadas: " + (r2 && r2.data ? (r2.data.productVariantsBulkCreate.productVariants || []).length : 0) + (uv && uv.length ? " | UE " + JSON.stringify(uv).slice(0, 200) : ""));
+    } else {
+      console.log("    variantes: ya estaban las " + existentes.length);
+    }
+
+    // 3) precio de todas
+    productos = await leer();
+    delProducto = productos.find((p) => p.id === bundleId);
+    const vars = delProducto ? delProducto.variants.nodes : [];
+    if (vars.length) {
+      const lits = vars.map((v) => '{id: "' + v.id + '", price: "' + pack.precio + '"}').join(", ");
+      const ru = await gql(
+        "mutation($id: ID!) { productVariantsBulkUpdate(productId: $id, variants: [" + lits + "], allowPartialUpdates: true) { productVariants { id title price } userErrors { message } } }",
+        { id: bundleId }
+      );
+      console.log("    precio: " + (ru && ru.data ? (ru.data.productVariantsBulkUpdate.productVariants || []).length + " variantes a $" + pack.precio : "?"));
+    }
+
+    // 4) relaciones con los componentes
+    const varDe = (vp, vc) => {
+      for (const v of vars) {
+        const sel = v.selectedOptions || [];
+        if (sel.some((x) => x.name === nPol && x.value === vp) && sel.some((x) => x.name === nCor && x.value === vc)) return v;
+      }
+      return null;
+    };
+    const inputs = [];
+    for (const c of combinaciones) {
+      const pv = varDe(c.vp, c.vc);
+      if (!pv) continue;
+      inputs.push({
+        parentProductVariantId: pv.id,
+        productVariantRelationshipsToCreate: [
+          { id: c.idPol, quantity: 1 },
+          { id: c.idCor, quantity: 1 },
+        ],
+        priceInput: { price: pack.precio },
+      });
+    }
+    const r3 = await gql(
+      "mutation($input: [ProductVariantRelationshipUpdateInput!]!) { productVariantRelationshipBulkUpdate(input: $input) { parentProductVariants { id productVariantComponents(first: 5) { nodes { id quantity productVariant { id } } } } userErrors { code field message } } }",
+      { input: inputs }
+    );
+    if (!r3 || !r3.data || !r3.data.productVariantRelationshipBulkUpdate) { console.log("    ERROR asociando componentes"); continue; }
+    const ur = r3.data.productVariantRelationshipBulkUpdate.userErrors;
+    const padres = r3.data.productVariantRelationshipBulkUpdate.parentProductVariants || [];
+    const con2 = padres.filter((p) => p.productVariantComponents && p.productVariantComponents.nodes.length === 2).length;
+    console.log("    componentes: " + con2 + "/" + padres.length + " variantes con sus 2 prendas" + (ur && ur.length ? " | UE " + JSON.stringify(ur).slice(0, 200) : ""));
+
+    // 5) imagen y publicacion
+    const img = cor.featuredMedia ? cor.featuredMedia.preview.image.url : null;
+    if (img) {
+      // el producto se acaba de modificar: productSet lo rechaza por un rato
+      await new Promise((x) => setTimeout(x, 8000));
       const rm = await gql(
         'mutation($id: ID!, $url: String!) { productSet(input: {id: $id, files: [{contentType: IMAGE, originalSource: $url, alt: "' + pack.titulo + '"}]}, synchronous: true) { product { id featuredMedia { preview { image { url } } } } userErrors { message field } } }',
-        { id: p.id, url: img }
+        { id: bundleId, url: img }
       );
-      const fm = rm && rm.data ? rm.data.productSet.product.featuredMedia : null;
-      console.log("  " + pack.titulo.slice(0, 32) + " imagen: " + (fm ? "ok" : "sin imagen"));
+      const fm = rm && rm.data && rm.data.productSet ? rm.data.productSet.product.featuredMedia : null;
+      console.log("    imagen: " + (fm ? "ok" : "sin imagen"));
     }
+    await new Promise((x) => setTimeout(x, 3000));
     const rp = await gql(
       "mutation($id: ID!, $p: ID!) { publishablePublish(id: $id, input: {publicationId: $p}) { userErrors { message } } }",
-      { id: p.id, p: ONLINE }
+      { id: bundleId, p: ONLINE }
     );
-    console.log("  " + pack.titulo.slice(0, 32) + " publicar: " + (rp && rp.data && !rp.data.publishablePublish.userErrors.length ? "OK" : "ERROR"));
+    console.log("    publicar: " + (rp && rp.data && !rp.data.publishablePublish.userErrors.length ? "OK" : "ERROR"));
   }
 
-  // inventario: los packs no controlan stock (los componentes si)
-  por = await leer();
-  console.log("\n  === packs ===");
-  for (const p of [...por.values()].filter((x) => /^Pack/i.test(x.title))) {
+  if (!APLICAR) { console.log("\n  (dry-run: no se escribio nada. Usa --aplicar)"); return; }
+
+  productos = await leer();
+  if (BORRAR_PLANOS) {
+    for (const p of productos.filter((x) => /^Pack Cyber Monday 2026: Manga/.test(x.title))) {
+      const d = await gql('mutation($id: ID!) { productDelete(input: {id: $id}) { deletedProductId userErrors { message } } }', { id: p.id });
+      console.log("  pack duplicado borrado: " + (d && d.data ? d.data.productDelete.deletedProductId : "?") + " (" + p.title.slice(0, 44) + ")");
+    }
+    productos = await leer();
+  }
+
+  console.log("\n  === packs finales ===");
+  for (const p of productos.filter((x) => /^Pack/i.test(x.title))) {
     console.log("   " + p.handle + " | " + p.variants.nodes.length + " vars | " + (p.featuredMedia ? "img" : "sin img") + " | " + p.title);
   }
 })();
