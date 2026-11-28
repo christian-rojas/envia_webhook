@@ -175,20 +175,19 @@ const DESCRIPCION = (nombrePol, nombreCor, precio, bruto) =>
       console.log("    variantes: ya estaban las " + existentes.length);
     }
 
-    // 3) precio de todas
+    // 3) relaciones con los componentes (primero limpias: si se asocian dos
+    // veces, el stock de cada prenda se descuenta duplicado)
+    await gql(
+      "mutation($input: [ProductVariantRelationshipUpdateInput!]!) { productVariantRelationshipBulkUpdate(input: $input) { userErrors { message } } }",
+      { input: [{ parentProductId: bundleId, removeAllProductVariantRelationships: true }] }
+    );
+
+    // 4) precio de todas (despues de las relaciones: priceInput recalcula la
+    // suma de los componentes y pisa el precio del pack)
     productos = await leer();
     delProducto = productos.find((p) => p.id === bundleId);
     const vars = delProducto ? delProducto.variants.nodes : [];
-    if (vars.length) {
-      const lits = vars.map((v) => '{id: "' + v.id + '", price: "' + pack.precio + '"}').join(", ");
-      const ru = await gql(
-        "mutation($id: ID!) { productVariantsBulkUpdate(productId: $id, variants: [" + lits + "], allowPartialUpdates: true) { productVariants { id title price } userErrors { message } } }",
-        { id: bundleId }
-      );
-      console.log("    precio: " + (ru && ru.data ? (ru.data.productVariantsBulkUpdate.productVariants || []).length + " variantes a $" + pack.precio : "?"));
-    }
 
-    // 4) relaciones con los componentes
     const varDe = (vp, vc) => {
       for (const v of vars) {
         const sel = v.selectedOptions || [];
@@ -206,7 +205,6 @@ const DESCRIPCION = (nombrePol, nombreCor, precio, bruto) =>
           { id: c.idPol, quantity: 1 },
           { id: c.idCor, quantity: 1 },
         ],
-        priceInput: { price: pack.precio },
       });
     }
     const r3 = await gql(
@@ -218,6 +216,17 @@ const DESCRIPCION = (nombrePol, nombreCor, precio, bruto) =>
     const padres = r3.data.productVariantRelationshipBulkUpdate.parentProductVariants || [];
     const con2 = padres.filter((p) => p.productVariantComponents && p.productVariantComponents.nodes.length === 2).length;
     console.log("    componentes: " + con2 + "/" + padres.length + " variantes con sus 2 prendas" + (ur && ur.length ? " | UE " + JSON.stringify(ur).slice(0, 200) : ""));
+
+    // 5) precio del pack (despues de asociar los componentes)
+    if (vars.length) {
+      const lits = vars.map((v) => '{id: "' + v.id + '", price: "' + pack.precio + '"}').join(", ");
+      const ru = await gql(
+        "mutation($id: ID!) { productVariantsBulkUpdate(productId: $id, variants: [" + lits + "], allowPartialUpdates: true) { productVariants { id title price } userErrors { message } } }",
+        { id: bundleId }
+      );
+      const ps = ru && ru.data ? ru.data.productVariantsBulkUpdate.productVariants || [] : [];
+      console.log("    precio: " + ps.length + " variantes a $" + pack.precio + (ps.length && ps[0].price !== pack.precio ? " | OJO: quedo en " + ps[0].price : ""));
+    }
 
     // 5) imagen y publicacion
     const img = cor.featuredMedia ? cor.featuredMedia.preview.image.url : null;
