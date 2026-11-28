@@ -3,24 +3,25 @@
  * componentes), para que el stock se descuente solo al vender.
  *
  *   node scripts/admin-bundles.js            -> dry-run
- *   node scripts/admin-bundles.js --aplicar   -> crea, precio, imagen, publica
- *   node scripts/admin-bundles.js --borrar-planos  -> borra los packs sueltos
+ *   node scripts/admin-bundles.js --aplicar   -> crea, configura y publica
  *
- * API: productBundleCreate (bundles nativos de Shopify 2026-01). La app
- * "Shopify Bundles" los muestra en su panel.
+ * API: productBundleCreate (bundles nativos de Shopify, API 2026-01). Docs:
+ * https://shopify.dev/docs/apps/build/product-merchandising/bundles/add-product-fixed-bundle
  *
- * Los packs sueltos (productos normales con precio de combo, sin stock
- * propio) los crea admin-cyber-monday.js. Este script los reemplaza.
+ * consolidatedOptions consolida la talla del poleron y la del cortaviento en
+ * UNA sola opcion "Talla" del pack (las dos prendas van en la misma talla,
+ * que es lo que dice la descripcion del pack).
+ *
+ * OJO: el nombre de la opcion varia entre productos ("Talla", "Tamano"), asi
+ * que se lee de cada componente en vez de hardcodear.
  */
 require("dotenv").config();
 
 const APLICAR = process.argv.includes("--aplicar");
-const BORRAR_PLANOS = process.argv.includes("--borrar-planos");
 const ONLINE = "gid://shopify/Publication/78057111775";
 const TALLAS = ["XS", "S", "M", "L", "XL", "XXL"];
 
 const PACKS = [
-  { poleron: "poleron-manga-murcielago-exclusive", cortaviento: "cortaviento-pistachio-spring-trend", titulo: "Manga Murciélago + Pistachio", precio: "51000" },
   { poleron: "poleron-nostalgic", cortaviento: "cortaviento-women-crop-pinkadelic", titulo: "Nostalgic + Crop Pinkadelic", precio: "65500" },
   { poleron: "poleron-black-colors", cortaviento: "cortaviento-vintage-1", titulo: "Black Colors + Vintage", precio: "69000" },
 ];
@@ -28,7 +29,7 @@ const PACKS = [
 (async () => {
   const shop = process.env.SHOPIFY_SHOP;
   const tk = await (
-    await fetch(`https://${shop}.myshopify.com/admin/oauth/access_token`, {
+    await fetch("https://" + shop + ".myshopify.com/admin/oauth/access_token", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({
@@ -39,10 +40,11 @@ const PACKS = [
     })
   ).json();
   const TOKEN = tk.access_token;
-  const URL_API = `https://${shop}.myshopify.com/admin/api/2026-01/graphql.json`;
+  const URL_API = "https://" + shop + ".myshopify.com/admin/api/2026-01/graphql.json";
+
   async function gql(query, variables) {
-    const cuerpo = variables ? { query, variables } : { query };
-    for (let i = 0; i < 3; i++) {
+    const cuerpo = variables ? { query: query, variables: variables } : { query: query };
+    for (let i = 0; i < 4; i++) {
       const res = await fetch(URL_API, {
         method: "POST",
         headers: { "X-Shopify-Access-Token": TOKEN, "Content-Type": "application/json" },
@@ -52,7 +54,7 @@ const PACKS = [
       if (texto) {
         try {
           const j = JSON.parse(texto);
-          if (j.errors) console.log("   (!) " + JSON.stringify(j.errors).slice(0, 300));
+          if (j.errors) console.log("   (!) " + JSON.stringify(j.errors).slice(0, 280));
           return j;
         } catch (e) {
           return null;
@@ -63,49 +65,74 @@ const PACKS = [
     return null;
   }
 
-  const r = await gql('{ products(first: 130) { nodes { id title handle featuredMedia { preview { image { url } } } } }');
-  const porHandle = new Map(r.data.products.nodes.map((p) => [p.handle, p]));
-  const planos = r.data.products.nodes.filter((p) => /^Pack Cyber Monday/i.test(p.title));
+  const Q_PRODUCTOS = "{ products(first: 130) { nodes { id title handle productType options { id name values } variants(first: 40) { nodes { id title price selectedOptions { name value } } } featuredMedia { preview { image { url } } } } } }";
+  const leer = async () => {
+    const r = await gql(Q_PRODUCTOS);
+    if (!r || !r.data || !r.data.products) return null;
+    return new Map(r.data.products.nodes.map((p) => [p.handle, p]));
+  };
+
+  let por = await leer();
+  if (!por) { console.log("  ERROR: no se pudieron leer los productos"); return; }
 
   for (const pack of PACKS) {
-    const pol = porHandle.get(pack.poleron);
-    const cor = porHandle.get(pack.cortaviento);
-    if (!pol || !cor) { console.log("  falta un componente de " + pack.titulo); continue; }
-    const input = {
-      title: "Pack Cyber Monday 2026: " + pack.titulo,
-      consolidatedOptions: [
-        {
-          optionName: "Talla",
-          optionSelections: TALLAS.map((t) => ({
-            optionValue: t,
-            components: [{ componentOptionValue: t }, { componentOptionValue: t }],
-          })),
-        },
-      ],
-      components: [
-        { productId: pol.id, quantity: 1, optionSelections: [{ name: "Talla", values: TALLAS }] },
-        { productId: cor.id, quantity: 1, optionSelections: [{ name: "Talla", values: TALLAS }] },
-      ],
+    const titulo = "Pack Cyber Monday 2026: " + pack.titulo;
+    const pol = por.get(pack.poleron);
+    const cor = por.get(pack.cortaviento);
+    if (!pol || !cor) { console.log("  faltan componentes de " + pack.titulo); continue; }
+
+    const opDe = (prod) => {
+      const o = (prod.options || []).find((x) => /talla|tama.no|size/i.test(x.name));
+      return o ? { id: o.id, name: o.name } : null;
     };
-    if (!APLICAR) {
-      console.log("  (dry-run) " + pack.titulo + " -> " + pol.title + " + " + cor.title + " | $" + pack.precio);
-      continue;
+    const oPol = opDe(pol);
+    const oCor = opDe(cor);
+    const vPol = pol.variants.nodes.map((v) => v.selectedOptions.map((o) => o.value).join("/"));
+    const vCor = cor.variants.nodes.map((v) => v.selectedOptions.map((o) => o.value).join("/"));
+    const comunes = TALLAS.filter((t) => vPol.includes(t) && vCor.includes(t));
+
+    // ya existe un pack con ese titulo?
+    const existente = [...por.values()].find((p) => p.title === titulo);
+    if (existente) {
+      console.log("\n  " + pack.titulo + ": ya existe (" + existente.handle + "), se configura");
+    } else {
+      console.log("\n  " + pack.titulo + ": se crea");
+      if (!APLICAR) { console.log("    (dry-run) " + comunes.join(" ") + " | $" + pack.precio); continue; }
+      if (!oPol || !oCor) { console.log("    (falta el id de la opcion de talla)"); continue; }
+      const input = {
+        title: titulo,
+        components: [
+          { quantity: 1, productId: pol.id, optionSelections: [{ componentOptionId: oPol.id, name: oPol.name, values: comunes }] },
+          { quantity: 1, productId: cor.id, optionSelections: [{ componentOptionId: oCor.id, name: oCor.name, values: comunes }] },
+        ],
+        consolidatedOptions: [
+          {
+            optionName: "Talla",
+            optionSelections: comunes.map((t) => ({
+              optionValue: t,
+              components: [{ componentOptionValue: t }, { componentOptionValue: t }],
+            })),
+          },
+        ],
+      };
+      const rb = await gql(
+        "mutation($i: ProductBundleCreateInput!) { productBundleCreate(input: $i) { productBundleOperation { id status } userErrors { message field } } }",
+        { i: input }
+      );
+      if (!rb || !rb.data || !rb.data.productBundleCreate) { console.log("    ERROR creando el bundle"); continue; }
+      const ue = rb.data.productBundleCreate.userErrors;
+      if (ue && ue.length) { console.log("    ERROR bundle: " + JSON.stringify(ue).slice(0, 260)); continue; }
+      console.log("    bundle creado (op " + rb.data.productBundleCreate.productBundleOperation.id + ")");
+      // esperar a que la operacion se materialice
+      por = await leer();
+      let packAhora = [...por.values()].find((p) => p.title === titulo);
+      for (let i = 0; i < 12 && !packAhora; i++) {
+        await new Promise((x) => setTimeout(x, 5000));
+        por = await leer();
+        packAhora = [...por.values()].find((p) => p.title === titulo);
+      }
+      if (!packAhora) { console.log("    (el bundle todavia no aparece; se dejara para la proxima corrida)"); continue; }
     }
-    const rb = await gql(
-      "mutation($i: ProductBundleCreateInput!) { productBundleCreate(input: $i) { productBundleOperation { id } userErrors { message field } } }",
-      { i: input }
-    );
-    if (!rb || !rb.data || !rb.data.productBundleCreate) {
-      console.log("  ERROR creando el bundle " + pack.titulo);
-      continue;
-    }
-    const ue = rb.data.productBundleCreate.userErrors;
-    if (ue && ue.length) {
-      console.log("  ERROR bundle " + pack.titulo + ": " + JSON.stringify(ue).slice(0, 300));
-      continue;
-    }
-    const opId = rb.data.productBundleCreate.productBundleOperation ? rb.data.productBundleCreate.productBundleOperation.id : null;
-    console.log("  bundle creado: " + pack.titulo + " (op " + opId + ")");
   }
 
   if (!APLICAR) {
@@ -113,45 +140,41 @@ const PACKS = [
     return;
   }
 
-  // precios, imagen y publicacion de los bundles creados
-  const rb2 = await gql("{ products(first: 130) { nodes { id title handle variants(first: 30) { nodes { id title price } } } } }");
-  const rimg = await gql("{ products(first: 130) { nodes { id handle featuredMedia { preview { image { url } } } } } }");
-  const imgPor = new Map(rimg.data.products.nodes.map((x) => [x.handle, x]));
-  for (const p of rb2.data.products.nodes.filter((x) => /^Pack Cyber Monday/i.test(x.title))) {
-    const pack = PACKS.find((k) => p.title.indexOf(k.titulo) > -1);
-    if (!pack) continue;
+  // configurar precio, imagen y publicacion
+  por = await leer();
+  for (const pack of PACKS) {
+    const titulo = "Pack Cyber Monday 2026: " + pack.titulo;
+    const p = [...por.values()].find((x) => x.title === titulo);
+    if (!p) { console.log("  " + pack.titulo + ": no aparece, se deja pendiente"); continue; }
     if (p.variants.nodes.length) {
       const lits = p.variants.nodes.map((v) => '{id: "' + v.id + '", price: "' + pack.precio + '"}').join(", ");
       const ru = await gql(
         "mutation($id: ID!) { productVariantsBulkUpdate(productId: $id, variants: [" + lits + "], allowPartialUpdates: true) { productVariants { id title price } userErrors { message field } } }",
         { id: p.id }
       );
-      console.log("  " + pack.titulo.slice(0, 34) + " precio: " + (ru && ru.data ? (ru.data.productVariantsBulkUpdate.productVariants || []).map((v) => v.title + " $" + v.price).join(" ") : "?"));
+      console.log("  " + pack.titulo.slice(0, 32) + " precio: " + (ru && ru.data ? (ru.data.productVariantsBulkUpdate.productVariants || []).map((v) => v.title + " $" + v.price).join(" ") : "?"));
     }
-    const origen = imgPor.get(pack.cortaviento);
+    const origen = por.get(pack.cortaviento);
     const img = origen && origen.featuredMedia ? origen.featuredMedia.preview.image.url : null;
-    if (img) {
+    if (img && !p.featuredMedia) {
       const rm = await gql(
         'mutation($id: ID!, $url: String!) { productSet(input: {id: $id, files: [{contentType: IMAGE, originalSource: $url, alt: "' + pack.titulo + '"}]}, synchronous: true) { product { id featuredMedia { preview { image { url } } } } userErrors { message field } } }',
         { id: p.id, url: img }
       );
       const fm = rm && rm.data ? rm.data.productSet.product.featuredMedia : null;
-      console.log("  " + pack.titulo.slice(0, 34) + " imagen: " + (fm ? "ok" : "sin imagen"));
+      console.log("  " + pack.titulo.slice(0, 32) + " imagen: " + (fm ? "ok" : "sin imagen"));
     }
     const rp = await gql(
       "mutation($id: ID!, $p: ID!) { publishablePublish(id: $id, input: {publicationId: $p}) { userErrors { message } } }",
       { id: p.id, p: ONLINE }
     );
-    console.log("  " + pack.titulo.slice(0, 34) + " publicar: " + (rp && rp.data && !rp.data.publishablePublish.userErrors.length ? "OK" : "ERROR"));
+    console.log("  " + pack.titulo.slice(0, 32) + " publicar: " + (rp && rp.data && !rp.data.publishablePublish.userErrors.length ? "OK" : "ERROR"));
   }
 
-  // borrar los packs sueltos
-  if (BORRAR_PLANOS) {
-    for (const p of planos) {
-      const d = await gql('mutation($id: ID!) { productDelete(input: {id: $id}) { deletedProductId userErrors { message } } }', { id: p.id });
-      console.log("  pack suelto borrado: " + (d && d.data ? d.data.productDelete.deletedProductId : "?") + " (" + p.title.slice(0, 40) + ")");
-    }
-  } else {
-    console.log("\n  quedan " + planos.length + " packs sueltos (usa --borrar-planos para eliminarlos)");
+  // inventario: los packs no controlan stock (los componentes si)
+  por = await leer();
+  console.log("\n  === packs ===");
+  for (const p of [...por.values()].filter((x) => /^Pack/i.test(x.title))) {
+    console.log("   " + p.handle + " | " + p.variants.nodes.length + " vars | " + (p.featuredMedia ? "img" : "sin img") + " | " + p.title);
   }
 })();
