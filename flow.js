@@ -82,9 +82,9 @@ const MARCA_ESTADO = "estado de tu pedido mon";
  * responde "hola, donde esta mi pedido?").
  */
 const PLANTILLAS_PRIMER_CONTACTO = [
-  "Hola, gracias por comunicarte con nosotros. ¿Sobre qué necesitas información? Si es un pedido, pásame el número y te contamos cómo va.",
-  "Hola, gracias por comunicarte con nosotros. ¿En qué te podemos ayudar? Si es un pedido, dinos el número y te contamos en qué va.",
-  "Hola, gracias por comunicarte con nosotros. Te leemos. Si es sobre un pedido, pásame el número para revisarlo.",
+  "Hola, gracias por comunicarte con nosotros. ¿En qué puedo ayudarte?",
+  "Hola, gracias por comunicarte con nosotros. ¿En qué te puedo ayudar?",
+  "Hola, gracias por comunicarte con nosotros. Cuéntame, ¿en qué puedo ayudarte?",
 ];
 
 /**

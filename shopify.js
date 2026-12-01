@@ -1021,7 +1021,10 @@ async function getCatalogIndex({ fresh = false } = {}) {
         if (t && t.toLowerCase() !== "default title" && !tallas.includes(t)) {
           tallas.push(t);
         }
-        if (precio === null && v.price) precio = Math.round(Number(v.price) / 100);
+        // El price de la GraphQL Admin API ya viene en la moneda de la tienda
+        // (CLP, sin decimales): "36800". NO son centavos, asi que no se divide
+        // por 100 (eso daba $368 en vez de $36.800: un precio inexistente).
+        if (precio === null && v.price) precio = Math.round(Number(v.price));
       }
       productos.push({
         titulo: node.title,
