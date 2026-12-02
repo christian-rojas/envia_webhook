@@ -104,13 +104,26 @@ check(
     !!flow.parseEstado("Hola, gracias por comunicarte con nosotros. Estado de tu pedido MON4722: en camino.")
 );
 
-console.log("\n== 1) Pedir el numero de pedido ==");
+console.log("\n== 1) Primer contacto: solo saludar; luego pedir el numero ==");
 
+// En el PRIMER mensaje el bot solo saluda, aunque pregunten por su pedido.
 let r = correr({
   text: "hola, donde esta mi pedido?",
   resolved: { shipment: null, orderId: null, reason: "sin_datos" },
 });
-check("pide el numero cuando no hay pedido", r.decision.accion === "pedir", r.decision.accion);
+check("primer contacto: saluda (no pide numero)", r.decision.accion === "saludar", r.decision.accion);
+
+// Ya saludamos: ahora una pregunta por el pedido SI pide el numero.
+const hiloSaludado = [
+  msg({ from: CLIENTE, text: "hola" }),
+  msg({ from: OUR, text: "Hola, gracias por comunicarte con nosotros. ¿En qué puedo ayudarte?" }),
+];
+r = correr({
+  text: "donde esta mi pedido?",
+  mensajes: hiloSaludado,
+  resolved: { shipment: null, orderId: null, reason: "sin_datos" },
+});
+check("tras el saludo, pide el numero cuando pregunta por su pedido", r.decision.accion === "pedir", r.decision.accion);
 check(
   "el mensaje pide el numero en formato MON3007",
   /formato MON3007/.test(r.decision.texto || ""),
@@ -166,8 +179,8 @@ r = correr({
   resolved: { shipment: null, orderId: null, reason: "sin_datos" },
 });
 check(
-  "una pregunta de pedido si pide numero",
-  r.decision.accion === "pedir",
+  "primer contacto: saluda aunque hable de un pedido (sin numero)",
+  r.decision.accion === "saludar",
   r.decision.accion + " / " + r.decision.motivo
 );
 
@@ -212,11 +225,15 @@ check(
 
 console.log("\n== 3b) Pregunta de producto con un pedido viejo en el historial ==");
 
-// El bug real: la clienta tiene un pedido ENTREGADO (resuelto desde el
-// historial/cache) y pregunta por un PRODUCTO. El bot no debe mandarle el
-// estado del pedido viejo. Sin seguimiento en curso, se calla.
+// La clienta tiene un pedido ENTREGADO (resuelto desde el historial) y, ya
+// saludada, pregunta por un PRODUCTO. El bot NO manda el estado del pedido
+// viejo ni responde el producto: se calla.
 r = correr({
-  text: "hola, tiene disponible esta chaqueta?",
+  text: "tiene disponible esta chaqueta?",
+  mensajes: [
+    msg({ from: CLIENTE, text: "hola" }),
+    msg({ from: OUR, text: "Hola, gracias por comunicarte con nosotros. ¿En qué puedo ayudarte?" }),
+  ],
   resolved: {
     shipment: envio({ status: "Delivered", deliveredAt: "2026-10-07" }),
     orderId: "MON4722",
@@ -224,8 +241,8 @@ r = correr({
   },
 });
 check(
-  "una pregunta de producto NO dispara el estado del pedido (se busca en el catalogo)",
-  r.decision.accion === "producto",
+  "una pregunta de producto NO dispara el estado del pedido: se calla",
+  r.decision.accion === "silencio",
   r.decision.accion + " / " + r.decision.motivo
 );
 

@@ -704,30 +704,38 @@ function decidir({
 
   const orderId = resolved.orderId || null;
 
-  // 3b) Hay un pedido resuelto, PERO del historial/cache (no porque el cliente
-  //    lo este preguntando ahora). Si el mensaje no es sobre el pedido y no
-  //    hay un seguimiento ya en curso (nunca le dimos el estado de ESTE
-  //    pedido), el cliente esta preguntando otra cosa -p.ej. un producto-:
-  //    el flujo determinista NO sabe buscar productos, asi que se calla.
-  //    Mandar el estado aqui es el bug de "Estado de tu pedido ...: entregado"
-  //    como respuesta a "tiene disponible esta chaqueta?".
-  const seguimientoActivo = Boolean(estados[orderId]);
-  if (orderId && !sobrePedido(text) && !seguimientoActivo) {
-    // No se manda el estado del pedido viejo. Se intenta responder como
-    // pregunta de producto (el handler busca en el catalogo); si no hay
-    // coincidencia, se calla. NUNCA se manda un estado equivocado.
+  // ¿El cliente trae su numero de pedido en el mensaje? (MON3007)
+  const traeNumeroPedido = /\bmon[\s-]?\d{3,}\b/.test(normalizar(text));
+
+  // 3b) PRIMER CONTACTO: en el primer mensaje el bot SOLO saluda (un unico
+  //     mensaje), aunque pregunten por un producto o por envios. Lo especifico
+  //     se atiende recien en el mensaje siguiente. Unica excepcion: si el
+  //     cliente ya trae su numero de pedido (MON3007), se le da el estado
+  //     directo (cae a la logica de pedido de mas abajo).
+  if (!respondio && !pidioNumero && !traeNumeroPedido) {
     return {
-      accion: "producto",
-      texto: null,
-      motivo: "no pregunta por su pedido: se busca en el catalogo o se calla",
+      accion: "saludar",
+      texto: plantillaPrimerContacto(customerId),
+      motivo: "primer contacto: solo saludar",
     };
   }
 
-  // 3) No hay pedido: se pide el numero (una sola vez), pero solo si el
-  //    cliente esta preguntando por un pedido. Si pregunta otra cosa
-  //    (un producto, un saludo, un comentario) y es el PRIMER contacto, se
-  //    saluda y se pregunta en que se puede ayudar (una vez): si no, la
-  //    solicitud de Instagram se pierde. Si el bot ya le hablo, se calla.
+  // 3c) Hay un pedido resuelto (del historial/cache) pero el mensaje NO es
+  //     sobre el pedido y no hay un seguimiento en curso: el cliente pregunta
+  //     OTRA cosa (un producto, un comentario). El bot se CALLA. Nunca manda
+  //     el estado de un pedido viejo ni responde preguntas de producto.
+  const seguimientoActivo = Boolean(estados[orderId]);
+  if (orderId && !sobrePedido(text) && !seguimientoActivo) {
+    return {
+      accion: "silencio",
+      texto: null,
+      motivo: "no pregunta por su pedido: se calla (producto u otro)",
+    };
+  }
+
+  // 3) No hay pedido resuelto (y ya saludamos antes: si no, habria entrado en
+  //    primer contacto). Si pregunta por su pedido, se pide el numero (una
+  //    vez); si pregunta otra cosa (un producto), se calla.
   if (!orderId) {
     if (pidioNumero) {
       return {
@@ -736,24 +744,17 @@ function decidir({
         motivo: "ya le pedimos el numero de pedido",
       };
     }
-    if (!sobrePedido(text)) {
-      if (!respondio) {
-        return {
-          accion: "saludar",
-          texto: plantillaPrimerContacto(customerId),
-          motivo: "primer contacto: no es sobre un pedido",
-        };
-      }
+    if (sobrePedido(text)) {
       return {
-        accion: "silencio",
-        texto: null,
-        motivo: "no pregunta por un pedido (y ya le contestamos)",
+        accion: "pedir",
+        texto: plantillaPedirNumero(null, customerId),
+        motivo: "no hay numero de pedido",
       };
     }
     return {
-      accion: "pedir",
-      texto: plantillaPedirNumero(null, customerId),
-      motivo: "no hay numero de pedido",
+      accion: "silencio",
+      texto: null,
+      motivo: "no pregunta por un pedido (se calla)",
     };
   }
 
