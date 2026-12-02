@@ -1931,6 +1931,23 @@ async function handleInstagramFlow(message, sender) {
     return;
   }
 
+  // Guard anti-doble-envio entre instancias: si dos webhooks del mismo cliente
+  // llegan casi a la vez (serverless, sin memoria compartida), los mensajes
+  // "de una sola vez" (saludo, pedir numero) solo se mandan si ESTA instancia
+  // gana el claim atomico en Supabase. El estado del pedido y el pase a asesor
+  // NO se gatean: nunca se deben perder.
+  if (decision.accion === "saludar" || decision.accion === "pedir") {
+    const gano = await orders.claimEnvio(
+      `${decision.accion}|${message.customerId}`
+    );
+    if (!gano) {
+      console.log(
+        `[instagram] omitido: otra instancia ya mando '${decision.accion}' a este cliente`
+      );
+      return;
+    }
+  }
+
   const sent = await sender(message.customerId, decision.texto);
   if (sent && sent.ok === false) {
     console.error("[instagram] error enviando:", sent.error);

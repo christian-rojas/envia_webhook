@@ -691,9 +691,58 @@ async function loadTrackingMap() {
   return map;
 }
 
+/**
+ * Claim atomico para no mandar DOS veces el mismo mensaje "de una sola vez"
+ * (el saludo, el pedir numero) cuando dos webhooks del mismo cliente llegan
+ * casi a la vez en instancias serverless distintas (que no comparten memoria,
+ * asi que la cache en RAM no las dedup).
+ *
+ * Devuelve true si ESTE proceso gana el claim (debe enviar) y false si otro
+ * ya lo tomo hace menos de ttlSeconds (no enviar).
+ *
+ * Se usa fetch crudo al endpoint RPC (no el cliente supabase-js, que desde
+ * Vercel se cuelga de forma intermitente). Si Supabase o la funcion fallan,
+ * devuelve true (FAIL-OPEN): preferimos un posible doble antes que tragarnos
+ * un saludo. Requiere la tabla bot_envios y la funcion claim_envio en la BD
+ * (ver scripts/sql/bot_envios.sql).
+ *
+ * @param {string} envioId Clave del envio (p.ej. "saludar|<customerId>").
+ * @param {number} [ttlSeconds] Ventana del claim. Default 600s.
+ * @returns {Promise<boolean>} true si debe enviar.
+ */
+async function claimEnvio(envioId, ttlSeconds = 600) {
+  if (!envioId) return true;
+  const url = `${process.env.SUPABASE_URL}/rest/v1/rpc/claim_envio`;
+  const key = process.env.SUPABASE_ANON_KEY;
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: {
+        apikey: key,
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ p_envio_id: envioId, p_ttl_seconds: ttlSeconds }),
+      signal: AbortSignal.timeout(Number(process.env.SUPABASE_CLAIM_TIMEOUT_MS || 4000)),
+    });
+    if (!response.ok) {
+      // 404 = la funcion aun no existe en la BD; cualquier otro error: se
+      // permite el envio (fail-open) y se loguea para revisarlo.
+      console.warn(`[claim] rpc HTTP ${response.status} (se permite el envio)`);
+      return true;
+    }
+    const data = await response.json();
+    return data === true;
+  } catch (error) {
+    console.warn("[claim] error (se permite el envio):", error.message);
+    return true;
+  }
+}
+
 module.exports = {
   supabase,
   dbQuery,
+  claimEnvio,
   getTrackingMap,
   normalizePhone,
   phonesMatch,
